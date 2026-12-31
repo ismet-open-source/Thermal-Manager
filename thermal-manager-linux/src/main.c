@@ -1,6 +1,5 @@
 /*
- * Thermal Manager v0.2.0 — Linux Edition (C + GTK3 + Cairo)
- * Signed Release Build
+ * Thermal Manager v0.3.0 — Linux Edition (C + GTK3 + Cairo)
  */
 
 #include <gtk/gtk.h>
@@ -10,12 +9,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include "campfire.h"
 #include "i18n.h"
-#include <sys/stat.h>
 #ifdef USE_APPINDICATOR
 #include <libayatana-appindicator/app-indicator.h>
 #endif
+
+#define MAX_SENSORS 16
 
 typedef struct {
     char label[64];
@@ -37,7 +40,7 @@ typedef struct {
     int countdown_s;
     double peak_c;
     int sensor_count;
-    Sensor sensors[16];
+    Sensor sensors[MAX_SENSORS];
     FireSim fire;
 
     GtkWidget *window;
@@ -47,6 +50,8 @@ typedef struct {
     GtkWidget *canvas;
     GtkWidget *lbl_status;
     GtkWidget *list_box;
+    GtkWidget *lbl_no_sensors;
+    GtkWidget *sensor_labels[MAX_SENSORS];
     GtkWidget *lbl_countdown;
     GtkWidget *btn_cancel_sd;
 
@@ -67,6 +72,8 @@ typedef struct {
 
 #ifdef USE_APPINDICATOR
     AppIndicator *indicator;
+    GtkWidget *im_open;
+    GtkWidget *im_quit;
     int tray_frame;
 #else
     GtkStatusIcon *tray_icon;
@@ -111,7 +118,7 @@ static void read_linux_sensors(void) {
         DIR *dir = opendir("/sys/class/thermal");
         if (dir) {
             struct dirent *ent;
-            while ((ent = readdir(dir)) != NULL && g.sensor_count < 16) {
+            while ((ent = readdir(dir)) != NULL && g.sensor_count < MAX_SENSORS) {
                 if (strncmp(ent->d_name, "thermal_zone", 12) == 0) {
                     char tp[512], np[512], name[64];
                     long raw = 0;
@@ -119,7 +126,8 @@ static void read_linux_sensors(void) {
                     snprintf(np, sizeof(np), "/sys/class/thermal/%s/type", ent->d_name);
                     if (read_int_file(tp, &raw) && raw > 0 && raw < 150000) {
                         read_str_file(np, name, sizeof(name));
-                        snprintf(g.sensors[g.sensor_count].label, 64, "%.63s", name[0] ? name : ent->d_name);
+                        snprintf(g.sensors[g.sensor_count].label, 64, "%.63s",
+                                 name[0] ? name : ent->d_name);
                         g.sensors[g.sensor_count].temp_c = (float)raw / 1000.0f;
                         g.sensor_count++;
                     }
@@ -162,6 +170,41 @@ static void apply_theme(void) {
     gtk_css_provider_load_from_data(g_css_provider, css, -1, NULL);
 }
 
+static void update_monitor_status(void) {
+    const LocaleEntry *loc = L();
+    const char *st = (g.peak_c >= g.danger_c) ? loc->st_danger
+                   : (g.peak_c >= g.crit_c)   ? loc->st_critical
+                   : (g.peak_c >= g.warn_c)   ? loc->st_warning
+                   : loc->st_normal;
+    char sbuf[256];
+    snprintf(sbuf, sizeof(sbuf), "%s: %s", loc->lbl_status, st);
+    gtk_label_set_text(GTK_LABEL(g.lbl_status), sbuf);
+}
+
+static void update_sensor_list(void) {
+    const LocaleEntry *loc = L();
+    if (g.sensor_count == 0) {
+        gtk_label_set_text(GTK_LABEL(g.lbl_no_sensors), loc->no_sensors);
+        gtk_widget_show(g.lbl_no_sensors);
+        for (int i = 0; i < MAX_SENSORS; ++i) {
+            gtk_widget_hide(g.sensor_labels[i]);
+        }
+    } else {
+        gtk_widget_hide(g.lbl_no_sensors);
+        for (int i = 0; i < MAX_SENSORS; ++i) {
+            if (i < g.sensor_count) {
+                char row[192];
+                snprintf(row, sizeof(row), "%s   \u2014   %.1f\u00B0C",
+                         g.sensors[i].label, g.sensors[i].temp_c);
+                gtk_label_set_text(GTK_LABEL(g.sensor_labels[i]), row);
+                gtk_widget_show(g.sensor_labels[i]);
+            } else {
+                gtk_widget_hide(g.sensor_labels[i]);
+            }
+        }
+    }
+}
+
 static void refresh_texts(void) {
     const LocaleEntry *loc = L();
     gtk_label_set_text(GTK_LABEL(g.lbl_tab_mon), loc->tab_monitor);
@@ -177,32 +220,12 @@ static void refresh_texts(void) {
     gtk_label_set_text(GTK_LABEL(g.lbl_tray_hint), loc->lbl_tray_hint);
     gtk_button_set_label(GTK_BUTTON(g.btn_cancel_sd), loc->btn_cancel_sd);
     gtk_button_set_label(GTK_BUTTON(g.btn_quit), loc->menu_quit);
-
-    const char *st = (g.peak_c >= g.danger_c) ? loc->st_danger
-                   : (g.peak_c >= g.crit_c)   ? loc->st_critical
-                   : (g.peak_c >= g.warn_c)   ? loc->st_warning
-                   : loc->st_normal;
-    char sbuf[128];
-    snprintf(sbuf, sizeof(sbuf), "%s: %s", loc->lbl_status, st);
-    gtk_label_set_text(GTK_LABEL(g.lbl_status), sbuf);
-
-    GList *children = gtk_container_get_children(GTK_CONTAINER(g.list_box));
-    for (GList *it = children; it != NULL; it = g_list_next(it)) gtk_widget_destroy(GTK_WIDGET(it->data));
-    g_list_free(children);
-
-    if (g.sensor_count == 0) {
-        GtkWidget *lbl = gtk_label_new(loc->no_sensors);
-        gtk_container_add(GTK_CONTAINER(g.list_box), lbl);
-    } else {
-        for (int i = 0; i < g.sensor_count; ++i) {
-            char row[128];
-            snprintf(row, sizeof(row), "%s   —   %.1f°C", g.sensors[i].label, g.sensors[i].temp_c);
-            GtkWidget *lbl = gtk_label_new(row);
-            gtk_widget_set_halign(lbl, GTK_ALIGN_START);
-            gtk_container_add(GTK_CONTAINER(g.list_box), lbl);
-        }
-    }
-    gtk_widget_show_all(g.list_box);
+#ifdef USE_APPINDICATOR
+    if (g.im_open) gtk_menu_item_set_label(GTK_MENU_ITEM(g.im_open), loc->menu_open);
+    if (g.im_quit) gtk_menu_item_set_label(GTK_MENU_ITEM(g.im_quit), loc->menu_quit);
+#endif
+    update_monitor_status();
+    update_sensor_list();
 }
 
 static gboolean on_draw_canvas(GtkWidget *w, cairo_t *cr, gpointer d) {
@@ -217,20 +240,27 @@ static gboolean on_draw_canvas(GtkWidget *w, cairo_t *cr, gpointer d) {
 static void update_tray_icon(void) {
 #ifdef USE_APPINDICATOR
     if (!g.indicator) return;
-    mkdir("/tmp/tm-tray", 0700);
+    char tray_dir[128], name[32], path[256], lbl[32];
+    const char *rt = g_get_user_runtime_dir();
+    if (rt && rt[0] != '\0') {
+        snprintf(tray_dir, sizeof(tray_dir), "%s/tm-tray", rt);
+    } else {
+        snprintf(tray_dir, sizeof(tray_dir), "/tmp/tm-tray-%lu", (unsigned long)getuid());
+    }
+    g_mkdir_with_parents(tray_dir, 0700);
+
     g.tray_frame = (g.tray_frame + 1) % 6;
-    char path[128], name[64], lbl[32];
     snprintf(name, sizeof(name), "tm_fire_%d", g.tray_frame);
-    snprintf(path, sizeof(path), "/tmp/tm-tray/%s.png", name);
+    snprintf(path, sizeof(path), "%s/%s.png", tray_dir, name);
     GdkPixbuf *pb = fire_render_tray_pixbuf(&g.fire, 32, g.peak_c, g.warn_c, g.crit_c, g.danger_c);
     if (pb) {
         gdk_pixbuf_save(pb, path, "png", NULL, NULL);
         g_object_unref(pb);
-        app_indicator_set_icon_theme_path(g.indicator, "/tmp/tm-tray");
+        app_indicator_set_icon_theme_path(g.indicator, tray_dir);
         app_indicator_set_icon_full(g.indicator, name, "Thermal Manager");
     }
-    snprintf(lbl, sizeof(lbl), " %.0f°C", g.peak_c);
-    app_indicator_set_label(g.indicator, lbl, " 99°C");
+    snprintf(lbl, sizeof(lbl), " %.0f\u00B0C", g.peak_c);
+    app_indicator_set_label(g.indicator, lbl, " 99\u00B0C");
 #else
     if (!g.tray_icon) return;
     GdkPixbuf *pb = fire_render_tray_pixbuf(&g.fire, 32, g.peak_c, g.warn_c, g.crit_c, g.danger_c);
@@ -239,7 +269,7 @@ static void update_tray_icon(void) {
         g_object_unref(pb);
     }
     char tip[96];
-    snprintf(tip, sizeof(tip), "Thermal Manager — %.1f°C", g.peak_c);
+    snprintf(tip, sizeof(tip), "Thermal Manager \u2014 %.1f\u00B0C", g.peak_c);
     gtk_status_icon_set_tooltip_text(g.tray_icon, tip);
 #endif
 }
@@ -282,7 +312,8 @@ static gboolean on_tick(gpointer d) {
             gtk_label_set_text(GTK_LABEL(g.lbl_countdown), "");
             gtk_widget_hide(g.btn_cancel_sd);
         }
-        refresh_texts();
+        update_monitor_status();
+        update_sensor_list();
     }
 
     if (tick % 2 == 0) update_tray_icon();
@@ -302,7 +333,7 @@ static gboolean on_delete_event(GtkWidget *w, GdkEvent *e, gpointer d) {
 
 static void on_menu_open(GtkMenuItem *mi, gpointer d) {
     (void)mi; (void)d;
-    gtk_widget_show_all(g.window);
+    gtk_widget_show(g.window);
     if (g.countdown_s < 0) gtk_widget_hide(g.btn_cancel_sd);
     gtk_window_present(GTK_WINDOW(g.window));
 }
@@ -319,7 +350,7 @@ static void on_tray_activate(GtkStatusIcon *ic, gpointer d) {
     if (gtk_widget_get_visible(g.window)) {
         gtk_widget_hide(g.window);
     } else {
-        gtk_widget_show_all(g.window);
+        gtk_widget_show(g.window);
         if (g.countdown_s < 0) gtk_widget_hide(g.btn_cancel_sd);
         gtk_window_present(GTK_WINDOW(g.window));
     }
@@ -338,19 +369,70 @@ static void on_tray_popup(GtkStatusIcon *ic, guint btn, guint time, gpointer d) 
     gtk_widget_show_all(menu);
     gtk_menu_popup(GTK_MENU(menu), NULL, NULL, gtk_status_icon_position_menu, ic, btn, time);
 }
-
 #endif
-static void on_lang_changed(GtkComboBox *cb, gpointer d) { (void)d; g.lang_idx = gtk_combo_box_get_active(cb); refresh_texts(); }
-static void on_toggle_dark(GtkToggleButton *b, gpointer d) { (void)d; g.dark_mode = gtk_toggle_button_get_active(b); apply_theme(); gtk_widget_queue_draw(g.canvas); }
-static void on_toggle_anim(GtkToggleButton *b, gpointer d) { (void)d; g.animate = gtk_toggle_button_get_active(b); }
-static void on_toggle_sd(GtkToggleButton *b, gpointer d) { (void)d; g.shutdown_enabled = gtk_toggle_button_get_active(b); if (!g.shutdown_enabled) g.countdown_s = -1; }
-static void on_toggle_dry(GtkToggleButton *b, gpointer d) { (void)d; g.dry_run = gtk_toggle_button_get_active(b); }
-static void on_warn_changed(GtkSpinButton *s, gpointer d) { (void)d; g.warn_c = gtk_spin_button_get_value(s); }
-static void on_crit_changed(GtkSpinButton *s, gpointer d) { (void)d; g.crit_c = gtk_spin_button_get_value(s); }
-static void on_danger_changed(GtkSpinButton *s, gpointer d) { (void)d; g.danger_c = gtk_spin_button_get_value(s); }
-static void on_cancel_sd(GtkButton *b, gpointer d) { (void)b; (void)d; g.countdown_s = -1; g.danger_ticks = 0; gtk_widget_hide(g.btn_cancel_sd); gtk_label_set_text(GTK_LABEL(g.lbl_countdown), ""); }
+
+static void on_lang_changed(GtkComboBox *cb, gpointer d) {
+    (void)d;
+    g.lang_idx = gtk_combo_box_get_active(cb);
+    refresh_texts();
+}
+
+static void on_toggle_dark(GtkToggleButton *b, gpointer d) {
+    (void)d;
+    g.dark_mode = gtk_toggle_button_get_active(b);
+    apply_theme();
+    gtk_widget_queue_draw(g.canvas);
+}
+
+static void on_toggle_anim(GtkToggleButton *b, gpointer d) {
+    (void)d;
+    g.animate = gtk_toggle_button_get_active(b);
+}
+
+static void on_toggle_sd(GtkToggleButton *b, gpointer d) {
+    (void)d;
+    g.shutdown_enabled = gtk_toggle_button_get_active(b);
+    if (!g.shutdown_enabled) {
+        g.countdown_s = -1;
+        g.danger_ticks = 0;
+        if (g.lbl_countdown) gtk_label_set_text(GTK_LABEL(g.lbl_countdown), "");
+        if (g.btn_cancel_sd) gtk_widget_hide(g.btn_cancel_sd);
+    }
+}
+
+static void on_toggle_dry(GtkToggleButton *b, gpointer d) {
+    (void)d;
+    g.dry_run = gtk_toggle_button_get_active(b);
+}
+
+static void on_warn_changed(GtkSpinButton *s, gpointer d) {
+    (void)d;
+    g.warn_c = gtk_spin_button_get_value(s);
+    update_monitor_status();
+}
+
+static void on_crit_changed(GtkSpinButton *s, gpointer d) {
+    (void)d;
+    g.crit_c = gtk_spin_button_get_value(s);
+    update_monitor_status();
+}
+
+static void on_danger_changed(GtkSpinButton *s, gpointer d) {
+    (void)d;
+    g.danger_c = gtk_spin_button_get_value(s);
+    update_monitor_status();
+}
+
+static void on_cancel_sd(GtkButton *b, gpointer d) {
+    (void)b; (void)d;
+    g.countdown_s = -1;
+    g.danger_ticks = 0;
+    gtk_widget_hide(g.btn_cancel_sd);
+    gtk_label_set_text(GTK_LABEL(g.lbl_countdown), "");
+}
 
 int main(int argc, char **argv) {
+    srand((unsigned int)time(NULL));
     memset(&g, 0, sizeof(g));
     g.lang_idx = 0; /* Türkçe */
     g.dark_mode = 1;
@@ -371,7 +453,7 @@ int main(int argc, char **argv) {
     apply_theme();
 
     g.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(g.window), "Thermal Manager v0.2.0 — Signed Release Build");
+    gtk_window_set_title(GTK_WINDOW(g.window), "Thermal Manager v0.3.0");
     gtk_window_set_default_size(GTK_WINDOW(g.window), 390, 490);
     gtk_container_set_border_width(GTK_CONTAINER(g.window), 10);
     g_signal_connect(g.window, "delete-event", G_CALLBACK(on_delete_event), NULL);
@@ -392,6 +474,13 @@ int main(int argc, char **argv) {
     gtk_box_pack_start(GTK_BOX(mon_box), g.lbl_status, FALSE, FALSE, 0);
 
     g.list_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    g.lbl_no_sensors = gtk_label_new("");
+    gtk_box_pack_start(GTK_BOX(g.list_box), g.lbl_no_sensors, FALSE, FALSE, 0);
+    for (int i = 0; i < MAX_SENSORS; ++i) {
+        g.sensor_labels[i] = gtk_label_new("");
+        gtk_widget_set_halign(g.sensor_labels[i], GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(g.list_box), g.sensor_labels[i], FALSE, FALSE, 0);
+    }
     gtk_box_pack_start(GTK_BOX(mon_box), g.list_box, TRUE, TRUE, 0);
 
     g.lbl_countdown = gtk_label_new("");
@@ -489,13 +578,13 @@ int main(int argc, char **argv) {
                                     APP_INDICATOR_CATEGORY_HARDWARE);
     app_indicator_set_status(g.indicator, APP_INDICATOR_STATUS_ACTIVE);
     GtkWidget *ind_menu = gtk_menu_new();
-    GtkWidget *im_open = gtk_menu_item_new_with_label(L()->menu_open);
-    GtkWidget *im_quit = gtk_menu_item_new_with_label(L()->menu_quit);
-    g_signal_connect(im_open, "activate", G_CALLBACK(on_menu_open), NULL);
-    g_signal_connect(im_quit, "activate", G_CALLBACK(on_menu_quit), NULL);
-    gtk_menu_shell_append(GTK_MENU_SHELL(ind_menu), im_open);
+    g.im_open = gtk_menu_item_new_with_label(L()->menu_open);
+    g.im_quit = gtk_menu_item_new_with_label(L()->menu_quit);
+    g_signal_connect(g.im_open, "activate", G_CALLBACK(on_menu_open), NULL);
+    g_signal_connect(g.im_quit, "activate", G_CALLBACK(on_menu_quit), NULL);
+    gtk_menu_shell_append(GTK_MENU_SHELL(ind_menu), g.im_open);
     gtk_menu_shell_append(GTK_MENU_SHELL(ind_menu), gtk_separator_menu_item_new());
-    gtk_menu_shell_append(GTK_MENU_SHELL(ind_menu), im_quit);
+    gtk_menu_shell_append(GTK_MENU_SHELL(ind_menu), g.im_quit);
     gtk_widget_show_all(ind_menu);
     app_indicator_set_menu(g.indicator, GTK_MENU(ind_menu));
 #else
@@ -509,6 +598,7 @@ int main(int argc, char **argv) {
     refresh_texts();
     gtk_widget_show_all(g.window);
     gtk_widget_hide(g.btn_cancel_sd);
+    update_sensor_list();
 
     g_timeout_add(65, on_tick, NULL);
     gtk_main();

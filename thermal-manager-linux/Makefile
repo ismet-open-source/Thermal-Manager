@@ -1,5 +1,13 @@
 CC ?= gcc
-HAS_APPIND := $(shell pkg-config --exists ayatana-appindicator3-0.1 && echo 1)
+APPINDICATOR ?= auto
+
+ifeq ($(APPINDICATOR),auto)
+  HAS_APPIND := $(shell pkg-config --exists ayatana-appindicator3-0.1 && echo 1)
+else ifeq ($(APPINDICATOR),1)
+  HAS_APPIND := 1
+else
+  HAS_APPIND := 0
+endif
 
 ifeq ($(HAS_APPIND),1)
   EXTRA_CFLAGS = -DUSE_APPINDICATOR $(shell pkg-config --cflags ayatana-appindicator3-0.1)
