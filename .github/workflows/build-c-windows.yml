@@ -1,23 +1,111 @@
-name: Build ThermalManagerC Windows EXE
+name: Build & Release Thermal Manager
+
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Fix MinGW macros
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Windows EXE
         shell: pwsh
         run: |
-          (Get-Content "Windows Version/src/main.c" -Raw) `
-            -replace 'TabCtrl_SetItemW', 'TabCtrl_SetItem' `
-            -replace 'TabCtrl_InsertItemW', 'TabCtrl_InsertItem' |
-            Set-Content "Windows Version/src/main.c" -NoNewline
-      - name: Build EXE
-        run: gcc -O2 -mwindows -municode "Windows Version/src/main.c" "Windows Version/src/campfire_win.c" -o ThermalManagerC.exe -luser32 -lgdi32 -lshell32 -lcomctl32 -lm
-      - uses: actions/upload-artifact@v4
+          gcc -O2 -Wall -Wextra -mwindows -municode `
+            "Windows Version/src/main.c" `
+            "Windows Version/src/campfire_win.c" `
+            -o ThermalManagerC.exe `
+            -luser32 -lgdi32 -lshell32 -lcomctl32 -lm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate Windows SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path "ThermalManagerC.exe" -Algorithm SHA256).Hash.ToLower()
+          $out = Join-Path $PWD "ThermalManagerC.exe.sha256"
+          [System.IO.File]::WriteAllText(
+            $out,
+            "$hash  ThermalManagerC.exe`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
         with:
           name: ThermalManagerC-Windows-EXE
-          path: ThermalManagerC.exe
+          path: |
+            ThermalManagerC.exe
+            ThermalManagerC.exe.sha256
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev
+
+      - name: Build Linux binary
+        working-directory: thermal-manager-linux
+        run: make clean && make APPINDICATOR=0
+
+      - name: Package Linux archive and checksum
+        run: |
+          mkdir -p dist/pkg
+          cp thermal-manager-linux/thermal-manager-linux dist/pkg/
+          cp thermal-manager-linux/README.md dist/pkg/
+          chmod +x dist/pkg/thermal-manager-linux
+          tar -czf thermal-manager-linux-x86_64.tar.gz -C dist/pkg thermal-manager-linux README.md
+          sha256sum thermal-manager-linux-x86_64.tar.gz > thermal-manager-linux-x86_64.tar.gz.sha256
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThermalManager-Linux-x86_64
+          path: |
+            thermal-manager-linux-x86_64.tar.gz
+            thermal-manager-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-windows, build-linux ]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release files
+        run: ls -lh release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$REPO" \
+              --title "Thermal Manager $TAG" \
+              --generate-notes
+          fi
