@@ -8,7 +8,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: gcc -O2 -mwindows "Windows Version/src/main.c" "Windows Version/src/campfire_win.c" -o ThermalManagerC.exe -luser32 -lgdi32 -lshell32 -lcomctl32 -lm
+      - name: Fix MinGW macros
+        shell: pwsh
+        run: |
+          (Get-Content "Windows Version/src/main.c" -Raw) `
+            -replace 'TabCtrl_SetItemW', 'TabCtrl_SetItem' `
+            -replace 'TabCtrl_InsertItemW', 'TabCtrl_InsertItem' |
+            Set-Content "Windows Version/src/main.c" -NoNewline
+      - name: Build EXE
+        run: gcc -O2 -mwindows -municode "Windows Version/src/main.c" "Windows Version/src/campfire_win.c" -o ThermalManagerC.exe -luser32 -lgdi32 -lshell32 -lcomctl32 -lm
       - uses: actions/upload-artifact@v4
         with:
           name: ThermalManagerC-Windows-EXE
