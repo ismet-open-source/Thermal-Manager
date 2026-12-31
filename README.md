@@ -41,3 +41,7 @@ Prebuilt binaries for both Windows and Linux are published automatically via Git
 * `.github/workflows/` — Automated Windows + Linux builds and GitHub Releases publishing.
 * `Windows Version/` — Win32 C source code, `build-c.bat`, `sign-release.ps1`, and Windows README.
 * `thermal-manager-linux/` — GTK3 + Cairo C source code, `Makefile`, `sign-linux.sh`, and Linux README.
+
+## Important Note
+
+Redistributing Thermal Manager as closed-source software is not permitted. You are welcome to fork, modify, improve, and redistribute the project, provided that it remains open-source and complies with the project's license.
