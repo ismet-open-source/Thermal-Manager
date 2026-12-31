@@ -1,0 +1,15 @@
+name: Build ThermalManagerC Windows EXE
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gcc -O2 -mwindows "Windows Version/src/main.c" "Windows Version/src/campfire_win.c" -o ThermalManagerC.exe -luser32 -lgdi32 -lshell32 -lcomctl32 -lm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThermalManagerC-Windows-EXE
+          path: ThermalManagerC.exe
