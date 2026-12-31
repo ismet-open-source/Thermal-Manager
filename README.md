@@ -45,3 +45,13 @@ Prebuilt binaries for both Windows and Linux are published automatically via Git
 ## Important Note
 
 Redistributing Thermal Manager as closed-source software is not permitted. You are welcome to fork, modify, improve, and redistribute the project, provided that it remains open-source and complies with the project's license.
+
+## License
+
+Thermal Manager is licensed under the GNU General Public License v3.0 (GPL-3.0).
+
+You are free to use, study, modify, fork, and redistribute this project under the terms of the GPL-3.0 license.
+
+Modified and redistributed versions must comply with the same license requirements.
+
+See the `LICENSE` file for the full license text.
